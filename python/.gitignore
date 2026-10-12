@@ -4,3 +4,4 @@ config.json
 *.epub
 *.txt
 !requirements.txt
+.env

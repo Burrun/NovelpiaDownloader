@@ -237,6 +237,8 @@ def build_parser():
     fmt.add_argument("--txt", dest="fmt", action="store_const", const="txt", help="plain text")
     g.add_argument("-o", "--output", help="output folder")
     g.add_argument("--images", action=argparse.BooleanOptionalAction, default=None, help="cover & illustrations")
+    g.add_argument("--webp", action=argparse.BooleanOptionalAction, default=None,
+                   help="convert images to WebP q95 (default on)")
     g.add_argument("--styling", action=argparse.BooleanOptionalAction, default=None, help="keep bold/italic (EPUB)")
     g.add_argument("--compress", action=argparse.BooleanOptionalAction, default=None)
     g.add_argument("--vertical", action=argparse.BooleanOptionalAction, default=None)
@@ -260,7 +262,7 @@ def build_parser():
 
 
 FLAG_TO_OPT = {
-    "fmt": "fmt", "output": "output_dir", "notice": "include_notice", "images": "download_image",
+    "fmt": "fmt", "output": "output_dir", "notice": "include_notice", "images": "download_image", "webp": "webp",
     "styling": "keep_html", "compress": "compress", "vertical": "vertical", "gothic": "gothic",
     "remove_blank": "remove_blank", "name_no": "name_with_no", "name_range": "name_with_range",
     "mark_finished": "mark_finished",

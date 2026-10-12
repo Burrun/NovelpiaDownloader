@@ -26,6 +26,7 @@ class Options:
     keep_html: bool = True            # keep bold/italic etc. in EPUB
     compress: bool = True
     download_image: bool = True
+    webp: bool = True                 # re-encode EPUB images as WebP q95
     stop_on_error: bool = False
     name_with_no: bool = False
     name_with_range: bool = True      # "Title 1~250"
@@ -149,7 +150,7 @@ class Downloader:
             name = f"{name} {first_ep}~{last_ep}"
         if self.opts.mark_finished and finished:
             name = f"{name} (완)"
-        return Path(self.opts.output_dir) / f"{name}.{self.opts.fmt}"
+        return Path(self.opts.output_dir).expanduser() / f"{name}.{self.opts.fmt}"
 
     def fetch_title(self, novel_no):
         try:
@@ -257,7 +258,7 @@ class Downloader:
                     c.toc_title = textproc.epub_chapter_title(c.name, c.kind == "BONUS", c.ep_no)
         self.ui.info(f"{len(chapters)} chapter(s) selected")
 
-        out_dir = Path(opts.output_dir)
+        out_dir = Path(opts.output_dir).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
         cache = out_dir / ".novelpia_cache" / job.novel_no
         cache.mkdir(parents=True, exist_ok=True)
@@ -275,6 +276,8 @@ class Downloader:
             url = textproc.cover_url(page)
             if url:
                 cover = self._cached_bytes(cache / "cover.bin", "cover", url)
+                if cover and opts.webp:
+                    cover = epub.to_webp(cover)
 
         images = {}                   # url -> (name, bytes)
         built = []                    # (toc_title, stem, body)
@@ -289,6 +292,8 @@ class Downloader:
             data = self._cached_bytes(cache / f"img_{key}.bin", "illustration", url, pace=True)
             if data is None:
                 return None
+            if opts.webp:
+                data = epub.to_webp(data)
             name = f"{len(images) + 1}.{epub.image_type(data)[0]}"
             images[url] = (name, data)
             return f"../Images/{name}"

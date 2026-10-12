@@ -2,6 +2,7 @@
 
 import datetime
 import html
+import io
 import zipfile
 
 CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
@@ -361,6 +362,22 @@ def image_type(data):
         if data.startswith(magic):
             return ext, mime
     return "jpg", "image/jpeg"
+
+
+def to_webp(data, quality=95):
+    """Re-encode an image as WebP; keeps the original if that is smaller, a GIF/WebP, or unreadable."""
+    if image_type(data)[0] in ("gif", "webp"):
+        return data
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(data))
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGBA" if "A" in img.getbands() or "transparency" in img.info else "RGB")
+        out = io.BytesIO()
+        img.save(out, "WEBP", quality=quality, method=6)
+    except Exception:
+        return data
+    return out.getvalue() if out.tell() < len(data) else data
 
 
 def write_epub(path, *, novel_no, title, author, chapters, images, cover, compress, vertical, gothic):
