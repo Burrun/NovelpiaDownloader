@@ -10,7 +10,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, FloatPrompt, IntPrompt, Prompt
 
 from . import config, textproc
-from .client import Novelpia
+from .client import Novelpia, random_loginkey
 from .downloader import Downloader, Job, parse_novel_ref
 from .ui import UI
 
@@ -34,6 +34,16 @@ def parse_job(text, from_n=None, to_n=None, bonus="range"):
 
 def login(client, ui, email=None, password=None, loginkey=None):
     """Returns a short description of the login state."""
+    if loginkey and email and password:
+        # Reuse the saved session so each run doesn't open a new one on the account.
+        client.loginkey = loginkey
+        try:
+            if client.is_logged_in():
+                ui.print("[ok]✓ Saved LOGINKEY still valid[/]")
+                return "loginkey"
+        except Exception:
+            pass
+        client.loginkey = random_loginkey()
     if email and password:
         with ui.status("[title]Logging in…"):
             try:
@@ -295,6 +305,8 @@ def run_flags(args, ui, cfg, opts):
                   args.email or cfg.get("email"),
                   args.password or os.environ.get("NOVELPIA_PASSWORD") or cfg.get("wd"),
                   args.loginkey or cfg.get("loginkey"))
+    if state == "email" and not args.save_config:
+        config.save_key(args.config, "loginkey", client.loginkey)  # reused next run
     if args.save_config:
         if state == "email":
             cfg["loginkey"] = client.loginkey

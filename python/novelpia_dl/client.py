@@ -1,5 +1,6 @@
 """HTTP access to novelpia.com (login, novel page, episode list, viewer data, images)."""
 
+import re
 import secrets
 
 import requests
@@ -44,6 +45,10 @@ class Novelpia:
         # Login binds the (fresh) LOGINKEY cookie to the account.
         resp = self.post(f"{BASE}/proc/login", {"redirectrurl": "", "email": email, "wd": password})
         return "감사합니다" in resp
+
+    def is_logged_in(self):
+        # Logged-out pages render mem_no: '' in the inline Vue data.
+        return re.search(r"mem_no: '\d+'", self.get(f"{BASE}/")) is not None
 
     def novel_page(self, novel_no):
         return self.get(f"{BASE}/novel/{novel_no}")

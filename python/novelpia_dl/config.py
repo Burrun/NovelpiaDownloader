@@ -67,3 +67,9 @@ def save(path, cfg, opts, bonus=None):
         data["bonus_never"] = bonus == "never"
         data["bonus_always"] = bonus == "always"
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def save_key(path, key, value):
+    data = load(path)
+    data[key] = value
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
