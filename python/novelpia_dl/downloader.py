@@ -38,6 +38,8 @@ class Options:
     gap_min: float = 5.0              # minutes between novels in a queue
     gap_max: float = 10.0
     font_map: str = ""
+    update: bool = False              # append only new chapters to the EPUB already in output_dir
+    cache_dir: str = ""               # default: <output_dir>/.novelpia_cache
 
 
 @dataclass
@@ -249,8 +251,18 @@ class Downloader:
                 chapters.append(Chapter("NOTICE", cid, name, 0, f"notice_{i:04d}", label, label))
 
         listed = self.list_chapters(job)
-        chapters += self.select(job, listed)
-        if not any(c.kind != "NOTICE" for c in chapters):
+        existing, have = None, set()
+        if opts.update and opts.fmt == "epub" and job.from_n is None:
+            existing, have = epub.find_existing(opts.output_dir, job.novel_no, job.title)
+        old_eps = [int(s) for s in have if s.isdigit()]
+        if existing:
+            # Notices aren't appended; a trailing BONUS already in the file keeps its stem.
+            job.from_n = max(old_eps, default=0) + 1
+            chapters = [c for c in self.select(job, listed) if c.stem not in have]
+            self.ui.info(f"Existing file: {_esc(existing.name)} — fetching from EP {job.from_n}")
+        else:
+            chapters += self.select(job, listed)
+        if not existing and not any(c.kind != "NOTICE" for c in chapters):
             return Result(job, "failed", message="no chapters in the selected range")
         if opts.fmt == "epub":
             for c in chapters:
@@ -260,9 +272,7 @@ class Downloader:
 
         out_dir = Path(opts.output_dir).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)
-        cache = out_dir / ".novelpia_cache" / job.novel_no
-        cache.mkdir(parents=True, exist_ok=True)
-        eps = [c.ep_no for c in chapters if c.kind == "EP"]
+        eps = old_eps + [c.ep_no for c in chapters if c.kind == "EP"]
         finished = textproc.is_finished(page)
         # Pagination stops once it passes the requested last EP, so a file that
         # holds the highest EP seen really holds the novel's final EP.
@@ -270,9 +280,16 @@ class Downloader:
         self.ui.info("Status: " + ("[ok]완결 (finished)[/]" if finished else "ongoing"))
         path = self.target_path(job, min(eps, default=None), max(eps, default=None),
                                 finished and has_last_ep)
+        if existing and not chapters:
+            if path != existing:
+                existing.rename(path)
+            self.ui.print(f"[ok]Up to date[/] {_esc(str(path))}")
+            return Result(job, "done", path=str(path), message="up to date")
+        cache = (Path(opts.cache_dir).expanduser() if opts.cache_dir else out_dir / ".novelpia_cache") / job.novel_no
+        cache.mkdir(parents=True, exist_ok=True)
 
         cover = None
-        if opts.fmt == "epub" and opts.download_image:
+        if opts.fmt == "epub" and opts.download_image and not existing:
             url = textproc.cover_url(page)
             if url:
                 cover = self._cached_bytes(cache / "cover.bin", "cover", url)
@@ -280,6 +297,7 @@ class Downloader:
                     cover = epub.to_webp(cover)
 
         images = {}                   # url -> (name, bytes)
+        img_prefix = f"u{job.from_n}_" if existing else ""  # don't clash with the existing file's images
         built = []                    # (toc_title, stem, body)
         ok = failed = 0
         aborted = False
@@ -294,7 +312,7 @@ class Downloader:
                 return None
             if opts.webp:
                 data = epub.to_webp(data)
-            name = f"{len(images) + 1}.{epub.image_type(data)[0]}"
+            name = f"{img_prefix}{len(images) + 1}.{epub.image_type(data)[0]}"
             images[url] = (name, data)
             return f"../Images/{name}"
 
@@ -350,7 +368,15 @@ class Downloader:
         if not built:
             return Result(job, "failed", ok, failed, message="nothing downloaded")
 
-        if opts.fmt == "epub":
+        if existing:
+            tmp = path.with_name(f".{path.name}.tmp")
+            epub.append_epub(existing, tmp, chapters=built, images=list(images.values()), compress=opts.compress,
+                              css=epub.stylesheet(opts.vertical, opts.gothic))
+            tmp.replace(path)
+            if path != existing:
+                existing.unlink()
+            self.ui.print(f"Appended {len(built)} chapter(s) to {_esc(existing.name)}")
+        elif opts.fmt == "epub":
             epub.write_epub(path, novel_no=job.novel_no, title=job.title, author=author, chapters=built,
                             images=list(images.values()), cover=cover, compress=opts.compress,
                             vertical=opts.vertical, gothic=opts.gothic)

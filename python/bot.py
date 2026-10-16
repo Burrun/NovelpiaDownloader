@@ -18,6 +18,10 @@ from pathlib import Path
 
 import requests
 
+from novelpia_dl import textproc
+from novelpia_dl.client import Novelpia
+from novelpia_dl.epub import find_existing
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -35,9 +39,12 @@ ALLOWED = {int(x) for x in os.environ.get("ALLOWED_IDS", "").split(",") if x.str
 OUTPUT_DIR = os.path.expanduser(os.environ.get("OUTPUT_DIR", "/home/ubuntu/webdav"))
 API = f"https://api.telegram.org/bot{TOKEN}"
 MAX_UPLOAD = 50 * 1024 * 1024  # Bot API upload limit
+CACHE_DIR = os.path.expanduser("~/.cache/novelpia")
 GAP = (300, 600)  # seconds between novels, like the CLI queue's 5–10 min break
 
 jobs = queue.Queue()
+current = {}  # job the worker is running, filled from the downloader's output; read by /status
+rest_until = 0.0  # end of the break between novels
 
 
 def api(method, timeout=30, **kwargs):
@@ -86,10 +93,17 @@ HELP = """📚 노벨피아 다운로드 봇
 12345 67890:1-50 --no-images
 https://novelpia.com/novel/12345 --interval=62
 
+▶ 이어받기 (자동)
+• 범위 없이 보낸 소설이 저장 폴더에 이미 있으면 새 화만 받아 기존 EPUB 뒤에 붙임
+• 예: 제목 1~200.epub 있음 → 201화부터 받아 제목 1~215.epub (기존 파일 삭제)
+• 새 화 없으면 '이미 최신' 알림만, 대기 시간 없이 다음으로
+• 범위 지정(12345:1-50)이나 --txt는 이어받기 없이 따로 저장
+
 ▶ 참고
 • 여러 개 보내면 차례대로 받고, 소설 사이 5~10분 쉼
 • 시작·완료 때 알림, 완료되면 파일 전송
 • 50MB 넘으면 파일 대신 저장 위치 안내
+• /status — 진행 상황·내 대기열 보기
 • /help — 이 도움말"""
 
 
@@ -105,19 +119,46 @@ def parse_flags(text):
 
 
 def run(chat, novel, flags):
-    send(chat, f"⏬ {novel} 다운로드 시작")
-    p = subprocess.run(
-        [sys.executable, "-m", "novelpia_dl", novel, *flags, "-o", OUTPUT_DIR],
-        cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, env={**os.environ, "COLUMNS": "10000"},  # keep rich from wrapping the path
+    """Returns False when nothing was downloaded (already up to date)."""
+    existing = None
+    if ":" not in novel and "--txt" not in flags:  # whole novel: only fetch EPs newer than the saved EPUB
+        flags = [*flags, "--update"]
+        try:  # title finds EPUBs made elsewhere, which lack the novel number
+            title = textproc.novel_title(Novelpia().novel_page(novel))
+        except Exception:
+            title = None
+        existing, stems = find_existing(OUTPUT_DIR, novel, title)
+    if existing:
+        top = max((int(s) for s in stems if s.isdigit()), default=0)
+        current["resume"] = top + 1
+        send(chat, f"🔄 {novel} 이어받기 — 기존 파일 있음\n{existing.name}\n{top + 1}화부터 받음")
+    else:
+        send(chat, f"⏬ {novel} 다운로드 시작")
+    p = subprocess.Popen(
+        [sys.executable, "-m", "novelpia_dl", novel, *flags, "-o", OUTPUT_DIR, "--cache-dir", CACHE_DIR],
+        cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env={**os.environ, "COLUMNS": "10000", "PYTHONUNBUFFERED": "1"},  # no wrapping; lines as they come
     )
-    saved = re.findall(r"Saved (.+)", p.stdout)
+    lines = []
+    for line in p.stdout:
+        lines.append(line)
+        track(line.strip())
+    p.wait()
+    out = "".join(lines)
+    latest = re.findall(r"Up to date (.+)", out)
+    if latest:
+        send(chat, f"✅ {novel} 이미 최신 — 받을 화 없음\n{Path(latest[-1].strip()).name}")
+        return False
+    saved = re.findall(r"Saved (.+)", out)
     if not saved:
-        tail = "\n".join(p.stdout.replace("\r", "\n").strip().splitlines()[-5:])
+        tail = "\n".join(out.replace("\r", "\n").strip().splitlines()[-5:])
         send(chat, f"❌ {novel} 실패 (exit {p.returncode})\n{tail}")
         return
     path = Path(saved[-1].strip())
     note = "" if p.returncode == 0 else "\n⚠️ 일부 화 실패 (부분 저장)"
+    added = re.findall(r"Appended (\d+) chapter", out)
+    if added:
+        note = f"\n📚 새 {added[-1]}화 이어붙임" + note
     if path.stat().st_size > MAX_UPLOAD:
         send(chat, f"✅ {path.name}\n50MB 초과라 전송 불가. 저장 위치: {path}{note}")
         return
@@ -128,15 +169,76 @@ def run(chat, novel, flags):
         send(chat, f"✅ {path.name} 저장됨, 전송 실패: {r.get('description')}\n저장 위치: {path}")
 
 
+def track(line):
+    """Update `current` from one line of downloader output."""
+    if m := re.match(r"› (\d+) chapter\(s\) selected", line):
+        current["total"] = int(m.group(1))
+    elif line.startswith("› ") and "title" not in current:  # first info line: "› Title · Author"
+        current["title"] = line[2:].rsplit(" · ", 1)[0]
+    elif m := re.match(r"([✓✗]) ((?:EP\.|BONUS |\[공지\]).*?)(?:  \(.*\))?$", line):
+        current["ok" if m.group(1) == "✓" else "fail"] += 1
+        current["last"] = m.group(2)
+
+
+def fmt_time(s):
+    s = int(s)
+    return f"{s // 3600}시간 {s % 3600 // 60}분" if s >= 3600 else f"{s // 60}분 {s % 60}초" if s >= 60 else f"{s}초"
+
+
+def status_text(chat):
+    lines = ["📊 진행 상황", ""]
+    job = dict(current)
+    if job and job["chat"] != chat:
+        lines.append("👥 다른 사용자 작업 진행 중")
+    elif job:
+        lines.append(f"▶ {job['title']} ({job['novel']})" if "title" in job else f"▶ {job['novel']}")
+        if "resume" in job:
+            lines.append(f"🔄 {job['resume']}화부터 이어받기")
+        total, done = job.get("total"), job["ok"] + job["fail"]
+        if total is None:
+            lines.append("📃 화 목록 불러오는 중…")
+        else:
+            filled = round(16 * done / total) if total else 16
+            lines.append(f"{'█' * filled}{'░' * (16 - filled)} {done}/{total}화 ({done * 100 // max(total, 1)}%)")
+            elapsed = time.time() - job["started"]
+            eta = f" · 남은 약 {fmt_time(elapsed / done * (total - done))}" if done else ""
+            lines.append(f"✓ {job['ok']}  ✗ {job['fail']} · 경과 {fmt_time(elapsed)}{eta}")
+        if "last" in job:
+            lines.append(f"📖 {job['last']}")
+    elif rest_until > time.time():
+        lines.append(f"☕ 다음 작품까지 {fmt_time(rest_until - time.time())} 쉬는 중")
+    else:
+        lines.append("💤 진행 중인 작업 없음")
+
+    with jobs.mutex:
+        waiting = list(jobs.queue)
+    mine = [(novel, flags) for c, novel, flags in waiting if c == chat]
+    lines.append("")
+    if mine:
+        lines.append(f"⏳ 내 대기열 {len(mine)}개")
+        lines += [f"{i}. {novel} {' '.join(flags)}".rstrip() for i, (novel, flags) in enumerate(mine, 1)]
+    else:
+        lines.append("⏳ 내 대기열 비어 있음")
+    if others := len(waiting) - len(mine):
+        lines.append(f"👥 다른 사용자 대기 {others}개")
+    return "\n".join(lines)
+
+
 def worker():
+    global rest_until
     while True:
         chat, novel, flags = jobs.get()
+        downloaded = True
+        current.update(chat=chat, novel=novel, ok=0, fail=0, started=time.time())
         try:
-            run(chat, novel, flags)
+            downloaded = run(chat, novel, flags) is not False
         except Exception as e:
             send(chat, f"❌ {novel} 오류: {e}")
-        if not jobs.empty():
-            time.sleep(random.uniform(*GAP))
+        current.clear()
+        if downloaded and not jobs.empty():
+            gap = random.uniform(*GAP)
+            rest_until = time.time() + gap
+            time.sleep(gap)
 
 
 def handle(message):
@@ -148,6 +250,9 @@ def handle(message):
     text = message.get("text") or ""
     if text.split()[:1] in (["/start"], ["/help"]):
         send(chat, HELP)
+        return
+    if text.split()[:1] == ["/status"]:
+        send(chat, status_text(chat))
         return
     novels = parse_novels(text)
     flags, unknown = parse_flags(text)
@@ -165,7 +270,8 @@ def handle(message):
 
 def main():
     threading.Thread(target=worker, daemon=True).start()
-    api("setMyCommands", json={"commands": [{"command": "help", "description": "사용법·옵션 보기"}]})
+    api("setMyCommands", json={"commands": [{"command": "status", "description": "진행 상황·내 대기열"},
+                                       {"command": "help", "description": "사용법·옵션 보기"}]})
     offset = None
     print("bot started", flush=True)
     while True:

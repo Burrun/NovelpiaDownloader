@@ -260,6 +260,9 @@ def build_parser():
     g.add_argument("--mark-finished", action=argparse.BooleanOptionalAction, default=None,
                    help="add ' (완)' when the novel is finished and the last EP is included (default on)")
     g.add_argument("--font-map", help="font mapping JSON")
+    g.add_argument("--update", action=argparse.BooleanOptionalAction, default=None,
+                   help="if the output folder has this novel's EPUB, download only newer EPs and append them")
+    g.add_argument("--cache-dir", help="chapter cache folder (default: <output>/.novelpia_cache)")
 
     g = p.add_argument_group("pacing (always 1 thread)")
     g.add_argument("--interval", type=float, help="mean seconds between chapters (default 22.3)")
@@ -277,7 +280,7 @@ FLAG_TO_OPT = {
     "remove_blank": "remove_blank", "name_no": "name_with_no", "name_range": "name_with_range",
     "mark_finished": "mark_finished",
     "font_map": "font_map", "interval": "interval", "retry": "retry", "gap_min": "gap_min",
-    "gap_max": "gap_max", "stop_on_error": "stop_on_error",
+    "gap_max": "gap_max", "stop_on_error": "stop_on_error", "update": "update", "cache_dir": "cache_dir",
 }
 
 

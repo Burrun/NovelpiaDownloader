@@ -3,7 +3,10 @@
 import datetime
 import html
 import io
+import posixpath
+import re
 import zipfile
+from pathlib import Path
 
 CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -439,3 +442,75 @@ def write_epub(path, *, novel_no, title, author, chapters, images, cover, compre
             put(f"OEBPS/Text/chapter{stem}.html", xhtml)
         put("OEBPS/toc.ncx", "".join(ncx))
         put("OEBPS/content.opf", "".join(opf))
+
+
+CHAPTER_FILE_RE = re.compile(r"chapter([^/]+)\.x?html$")
+OPF_TITLE_RE = re.compile(r"<dc:title[^>]*>([^<]*)</dc:title>")
+
+
+def find_existing(folder, novel_no, title=None):
+    """The EPUB in folder for novel_no (by its NovelpiaNovelNo identifier, or else by an exact
+    dc:title match for EPUBs made elsewhere), as (path, {chapter stems}); the one with the
+    highest EP wins. Stems are "0123" for EPs and "bonus_0004" for BONUS episodes."""
+    best, best_stems, best_top = None, set(), -1
+    for path in Path(folder).expanduser().glob("*.epub"):
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+                opf = next(n for n in names if n.endswith(".opf"))
+                text = z.read(opf).decode("utf-8")
+                m = OPF_TITLE_RE.search(text)
+                if (f'opf:scheme="NovelpiaNovelNo">{novel_no}<' not in text
+                        and not (title and m and html.unescape(m.group(1)).strip() == title)):
+                    continue
+        except Exception:
+            continue
+        stems = {m.group(1) for m in map(CHAPTER_FILE_RE.search, names) if m}
+        top = max((int(s) for s in stems if s.isdigit()), default=0)
+        if top > best_top:
+            best, best_stems, best_top = path, stems, top
+    return best, best_stems
+
+
+def append_epub(src, dst, *, chapters, images, compress, css):
+    """Copy the EPUB src to dst with chapters [(title, file_stem, xhtml)] and
+    images [(name, bytes)] added at the end. Image names must not clash with src's.
+    css is our Stylesheet.css, added if src (e.g. made elsewhere) lacks it."""
+    esc = html.escape
+    method = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    with zipfile.ZipFile(src) as z:
+        files = {i.filename: z.read(i) for i in z.infolist()}
+    opf = next(n for n in files if n.endswith(".opf"))
+    ncx = next(n for n in files if n.endswith(".ncx"))
+    base = posixpath.dirname(opf)
+    ncx_text = files[ncx].decode("utf-8")
+    play = max(map(int, re.findall(r'playOrder="(\d+)"', ncx_text)), default=0)
+
+    items, refs, navs = [], [], []
+    for i, (name, stem, xhtml) in enumerate(chapters, play + 1):
+        href = f"Text/chapter{stem}.html"
+        files[posixpath.join(base, href)] = xhtml.encode("utf-8")
+        items.append(f'<item id="chapter{stem}.html" href="{href}" media-type="application/xhtml+xml"/>\n')
+        refs.append(f'<itemref idref="chapter{stem}.html"/>\n')
+        navs.append(f'<navPoint id="navPoint-{i}" playOrder="{i}">\n'
+                    f"<navLabel>\n<text>{esc(name)}</text>\n</navLabel>\n"
+                    f'<content src="{href}" />\n</navPoint>\n')
+    if posixpath.join(base, "Styles/Stylesheet.css") not in files:
+        for name, data in (("sgc-toc.css", SGC_TOC_CSS), ("Stylesheet.css", css)):
+            files[posixpath.join(base, "Styles", name)] = data.encode("utf-8")
+            items.append(f'<item id="{name}" href="Styles/{name}" media-type="text/css"/>\n')
+    for name, data in images:
+        files[posixpath.join(base, "Images", name)] = data
+        items.append(f'<item id="img{name.split(".")[0]}" href="Images/{name}" '
+                     f'media-type="{image_type(data)[1]}"/>\n')
+
+    opf_text = files[opf].decode("utf-8")
+    opf_text = opf_text.replace("</manifest>", "".join(items) + "</manifest>", 1)
+    files[opf] = opf_text.replace("</spine>", "".join(refs) + "</spine>", 1).encode("utf-8")
+    files[ncx] = ncx_text.replace("</navMap>", "".join(navs) + "</navMap>", 1).encode("utf-8")
+
+    with zipfile.ZipFile(dst, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        for name, data in files.items():
+            if name != "mimetype":
+                z.writestr(name, data, compress_type=method)
