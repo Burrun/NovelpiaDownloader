@@ -49,6 +49,7 @@ You can also copy in your `config.json` from the Windows version.
 | `interval_num`, `retry_num` | mean seconds between chapters, retries per request |
 | `gap_min`, `gap_max` | break between novels, in minutes |
 | `stop_on_error` | stop a novel at the first failed chapter |
+| `proxy` | optional, e.g. `http://user:token@host:8118`: only `*.novelpia.com` requests use it (for when novelpia blocks your IP; `NOVELPIA_PROXY` overrides) |
 
 Keys the Python version doesn't use, such as `language` and `thread_num`, are ignored and kept as they are.
 Use `-c other.json` for a different settings file.

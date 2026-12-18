@@ -51,9 +51,10 @@ def _read(path):
 
 def load(path=None):
     path = Path(path or DEFAULT_CONFIG)
-    if not path.exists() and path == DEFAULT_CONFIG:
-        return _read(EXAMPLE_CONFIG)
-    return _read(path)
+    cfg = _read(EXAMPLE_CONFIG if not path.exists() and path == DEFAULT_CONFIG else path)
+    if cfg.get("proxy"):              # read by client.proxies_for; the background worker inherits it
+        os.environ.setdefault("NOVELPIA_PROXY", cfg["proxy"])
+    return cfg
 
 
 def _write(path, data):

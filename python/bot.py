@@ -18,7 +18,7 @@ from pathlib import Path
 
 import requests
 
-from novelpia_dl import textproc
+from novelpia_dl import config, textproc
 from novelpia_dl.client import Novelpia
 from novelpia_dl.epub import find_existing
 
@@ -34,6 +34,7 @@ def load_env(path):
 
 
 load_env(HERE / ".env")
+config.load()  # sets NOVELPIA_PROXY for the bot's own title lookups
 TOKEN = os.environ["TELEGRAM_TOKEN"]
 ALLOWED = {int(x) for x in os.environ.get("ALLOWED_IDS", "").split(",") if x.strip()}
 OUTPUT_DIR = os.path.expanduser(os.environ.get("OUTPUT_DIR", "/home/ubuntu/webdav"))

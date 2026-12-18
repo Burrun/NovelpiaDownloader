@@ -1,7 +1,9 @@
 """HTTP access to novelpia.com (login, novel page, episode list, viewer data, images)."""
 
+import os
 import re
 import secrets
+from urllib.parse import urlsplit
 
 import requests
 
@@ -11,6 +13,16 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36"
 )
 TIMEOUT = 30
+
+
+def proxies_for(url):
+    """NOVELPIA_PROXY (config.json "proxy") carries only *.novelpia.com traffic,
+    e.g. through a home PC when novelpia's CloudFront blocks the server's IP."""
+    proxy = os.environ.get("NOVELPIA_PROXY")
+    host = urlsplit(url).hostname or ""
+    if proxy and (host == "novelpia.com" or host.endswith(".novelpia.com")):
+        return {"http": proxy, "https": proxy}
+    return None
 
 
 def random_loginkey():
@@ -30,14 +42,14 @@ class Novelpia:
         return headers
 
     def get(self, url):
-        r = self.session.get(url, headers=self._headers(), timeout=TIMEOUT)
+        r = self.session.get(url, headers=self._headers(), timeout=TIMEOUT, proxies=proxies_for(url))
         r.raise_for_status()
         return r.text
 
     def post(self, url, data=None, referer=None):
         headers = self._headers(referer)
         headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-        r = self.session.post(url, data=data or "", headers=headers, timeout=TIMEOUT)
+        r = self.session.post(url, data=data or "", headers=headers, timeout=TIMEOUT, proxies=proxies_for(url))
         r.raise_for_status()
         return r.text
 
@@ -66,6 +78,6 @@ class Novelpia:
     def fetch_bytes(self, url):
         if not url.startswith("http"):
             url = "https:" + url
-        r = self.session.get(url, timeout=TIMEOUT)
+        r = self.session.get(url, timeout=TIMEOUT, proxies=proxies_for(url))
         r.raise_for_status()
         return r.content
