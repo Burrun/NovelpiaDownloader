@@ -1,9 +1,23 @@
-"""config.json (key names shared with the Windows version where they overlap)."""
+"""Settings and login in python/config.json.
+
+Key names match the Windows version where they overlap, so a Windows
+config.json can be dropped in as-is.
+
+config.json holds the password / LOGINKEY, so it is git-ignored and written
+owner-only (0600). The tracked defaults are config.example.json, used when
+config.json doesn't exist yet.
+"""
 
 import json
+import os
 from pathlib import Path
 
 from .downloader import Options
+
+# python/ — the folder that holds config.json, wherever you run from.
+HOME = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG = HOME / "config.json"
+EXAMPLE_CONFIG = HOME / "config.example.json"
 
 # config key -> Options attribute
 KEYS = {
@@ -28,18 +42,34 @@ KEYS = {
 }
 
 
-def load(path):
-    p = Path(path)
-    if not p.exists():
-        return {}
+def _read(path):
     try:
-        return json.loads(p.read_text(encoding="utf-8-sig"))
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
 
 
+def load(path=None):
+    path = Path(path or DEFAULT_CONFIG)
+    if not path.exists() and path == DEFAULT_CONFIG:
+        return _read(EXAMPLE_CONFIG)
+    return _read(path)
+
+
+def _write(path, data):
+    """Owner-only write: the file can hold the password and LOGINKEY."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
 def options_from(cfg):
     opts = Options()
+    if "name_ep_range" not in cfg and "include_chapter_range" in cfg:  # Windows key
+        cfg = {**cfg, "name_ep_range": cfg["include_chapter_range"]}
     for key, attr in KEYS.items():
         if cfg.get(key) not in (None, ""):
             default = getattr(opts, attr)
@@ -59,6 +89,7 @@ def default_bonus(cfg):
 
 def save(path, cfg, opts, bonus=None):
     """Merge into the existing file so unknown keys (e.g. from the Windows app) survive."""
+    path = Path(path or DEFAULT_CONFIG)
     data = load(path)
     data.update(cfg)
     for key, attr in KEYS.items():
@@ -66,10 +97,10 @@ def save(path, cfg, opts, bonus=None):
     if bonus:
         data["bonus_never"] = bonus == "never"
         data["bonus_always"] = bonus == "always"
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write(path, data)
 
 
 def save_key(path, key, value):
     data = load(path)
     data[key] = value
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write(path or DEFAULT_CONFIG, data)

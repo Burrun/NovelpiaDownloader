@@ -1,7 +1,11 @@
-# may contain your LOGINKEY / password
+# your login (email / password / LOGINKEY) lives here: never commit it
 config.json
+!config.example.json
+# Telegram bot token
+.env
+downloads/
 .novelpia_cache/
+.state/
 *.epub
 *.txt
 !requirements.txt
-.env

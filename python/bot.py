@@ -135,7 +135,8 @@ def run(chat, novel, flags):
     else:
         send(chat, f"⏬ {novel} 다운로드 시작")
     p = subprocess.Popen(
-        [sys.executable, "-m", "novelpia_dl", novel, *flags, "-o", OUTPUT_DIR, "--cache-dir", CACHE_DIR],
+        [sys.executable, "-m", "novelpia_dl", novel, *flags, "--foreground",  # the bot keeps its own queue
+         "-o", OUTPUT_DIR, "--cache-dir", CACHE_DIR],
         cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         env={**os.environ, "COLUMNS": "10000", "PYTHONUNBUFFERED": "1"},  # no wrapping; lines as they come
     )
