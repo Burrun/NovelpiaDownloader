@@ -3,6 +3,7 @@
 import datetime
 import html
 import io
+import itertools
 import posixpath
 import re
 import zipfile
@@ -472,9 +473,19 @@ def find_existing(folder, novel_no, title=None):
     return best, best_stems
 
 
-def append_epub(src, dst, *, chapters, images, compress, css):
+def _insert(text, end_tag, blocks, anchor_re):
+    """Put each (anchor stem or None, xml) of blocks before its anchor's element, else before end_tag."""
+    for anchor, xml in blocks:
+        m = anchor and re.search(anchor_re % re.escape(anchor), text, re.S)
+        at = m.start() if m else text.rindex(end_tag)
+        text = text[:at] + xml + text[at:]
+    return text
+
+
+def append_epub(src, dst, *, chapters, images, compress, css, before=None):
     """Copy the EPUB src to dst with chapters [(title, file_stem, xhtml)] and
-    images [(name, bytes)] added at the end. Image names must not clash with src's.
+    images [(name, bytes)] added at the end, or before the chapter that before
+    ({stem: stem in src}) names. Image names must not clash with src's.
     css is our Stylesheet.css, added if src (e.g. made elsewhere) lacks it."""
     esc = html.escape
     method = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
@@ -486,15 +497,16 @@ def append_epub(src, dst, *, chapters, images, compress, css):
     ncx_text = files[ncx].decode("utf-8")
     play = max(map(int, re.findall(r'playOrder="(\d+)"', ncx_text)), default=0)
 
+    before = before or {}
     items, refs, navs = [], [], []
     for i, (name, stem, xhtml) in enumerate(chapters, play + 1):
         href = f"Text/chapter{stem}.html"
         files[posixpath.join(base, href)] = xhtml.encode("utf-8")
         items.append(f'<item id="chapter{stem}.html" href="{href}" media-type="application/xhtml+xml"/>\n')
-        refs.append(f'<itemref idref="chapter{stem}.html"/>\n')
-        navs.append(f'<navPoint id="navPoint-{i}" playOrder="{i}">\n'
-                    f"<navLabel>\n<text>{esc(name)}</text>\n</navLabel>\n"
-                    f'<content src="{href}" />\n</navPoint>\n')
+        refs.append((before.get(stem), f'<itemref idref="chapter{stem}.html"/>\n'))
+        navs.append((before.get(stem), f'<navPoint id="navPoint-{i}" playOrder="{i}">\n'
+                     f"<navLabel>\n<text>{esc(name)}</text>\n</navLabel>\n"
+                     f'<content src="{href}" />\n</navPoint>\n'))
     if posixpath.join(base, "Styles/Stylesheet.css") not in files:
         for name, data in (("sgc-toc.css", SGC_TOC_CSS), ("Stylesheet.css", css)):
             files[posixpath.join(base, "Styles", name)] = data.encode("utf-8")
@@ -506,8 +518,12 @@ def append_epub(src, dst, *, chapters, images, compress, css):
 
     opf_text = files[opf].decode("utf-8")
     opf_text = opf_text.replace("</manifest>", "".join(items) + "</manifest>", 1)
-    files[opf] = opf_text.replace("</spine>", "".join(refs) + "</spine>", 1).encode("utf-8")
-    files[ncx] = ncx_text.replace("</navMap>", "".join(navs) + "</navMap>", 1).encode("utf-8")
+    files[opf] = _insert(opf_text, "</spine>", refs, r'<itemref [^>]*idref="chapter%s\.html"').encode("utf-8")
+    ncx_text = _insert(ncx_text, "</navMap>", navs, r'<navPoint (?:(?!<navPoint ).)*?/chapter%s\.html"')
+    if before:                            # inserted entries: number the reading order again
+        order = itertools.count(1)
+        ncx_text = re.sub(r'playOrder="\d+"', lambda _: f'playOrder="{next(order)}"', ncx_text)
+    files[ncx] = ncx_text.encode("utf-8")
 
     with zipfile.ZipFile(dst, "w") as z:
         z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)

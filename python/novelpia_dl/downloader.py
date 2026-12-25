@@ -6,7 +6,7 @@ import random
 import re
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from rich.markup import escape as _esc
@@ -233,6 +233,28 @@ class Downloader:
             out.append(c)
         return out
 
+    @classmethod
+    def select_gaps(cls, job, chapters, have):
+        """Chapters missing inside a saved EPUB (an earlier run failed on them), as
+        (chapters, {stem: stem of the next chapter the EPUB has}). EPs before the
+        file's first EP are not gaps: the file may have been saved from a range."""
+        eps = [int(s) for s in have if s.isdigit()]
+        gaps = set(range(min(eps, default=0), max(eps, default=0))) - set(eps)
+        if not gaps:
+            return [], {}
+        out, before, waiting = [], {}, []
+        in_gap = False
+        for c in cls.select(replace(job, from_n=min(eps), to_n=max(eps)), chapters):
+            if c.kind == "EP":
+                in_gap = c.ep_no in gaps
+            if c.stem in have:
+                before.update((stem, c.stem) for stem in waiting)
+                waiting = []
+            elif in_gap:                  # a BONUS follows the EP before it
+                out.append(replace(c))
+                waiting.append(c.stem)
+        return out, before
+
     # -- one novel -----------------------------------------------------------------
     def run(self, job):
         opts = self.opts
@@ -253,15 +275,17 @@ class Downloader:
                 chapters.append(Chapter("NOTICE", cid, name, 0, f"notice_{i:04d}", label, label))
 
         listed = self.list_chapters(job)
-        existing, have = None, set()
+        existing, have, before = None, set(), {}
         if opts.update and opts.fmt == "epub" and job.from_n is None:
             existing, have = epub.find_existing(opts.output_dir, job.novel_no, job.title)
         old_eps = [int(s) for s in have if s.isdigit()]
         if existing:
             # Notices aren't appended; a trailing BONUS already in the file keeps its stem.
             job.from_n = max(old_eps, default=0) + 1
-            chapters = [c for c in self.select(job, listed) if c.stem not in have]
-            self.ui.info(f"Existing file: {_esc(existing.name)} — fetching from EP {job.from_n}")
+            gaps, before = self.select_gaps(job, listed, have)
+            chapters = gaps + [c for c in self.select(job, listed) if c.stem not in have]
+            self.ui.info(f"Existing file: {_esc(existing.name)} — fetching from EP {job.from_n}"
+                         + (f" and {len(gaps)} missing chapter(s)" if gaps else ""))
         else:
             chapters += self.select(job, listed)
         if not existing and not any(c.kind != "NOTICE" for c in chapters):
@@ -299,7 +323,8 @@ class Downloader:
                     cover = epub.to_webp(cover)
 
         images = {}                   # url -> (name, bytes)
-        img_prefix = f"u{job.from_n}_" if existing else ""  # don't clash with the existing file's images
+        # Don't clash with the existing file's images; a gap retry can repeat from_n, hence the time.
+        img_prefix = f"u{job.from_n}_{int(time.time())}_" if existing else ""
         built = []                    # (toc_title, stem, body)
         ok = failed = 0
         aborted = False
@@ -378,7 +403,7 @@ class Downloader:
         if existing:
             tmp = path.with_name(f".{path.name}.tmp")
             epub.append_epub(existing, tmp, chapters=built, images=list(images.values()), compress=opts.compress,
-                              css=epub.stylesheet(opts.vertical, opts.gothic))
+                              css=epub.stylesheet(opts.vertical, opts.gothic), before=before)
             tmp.replace(path)
             if path != existing:
                 existing.unlink()

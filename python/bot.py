@@ -97,6 +97,7 @@ https://novelpia.com/novel/12345 --interval=62
 ▶ 이어받기 (자동)
 • 범위 없이 보낸 소설이 저장 폴더에 이미 있으면 새 화만 받아 기존 EPUB 뒤에 붙임
 • 예: 제목 1~200.epub 있음 → 201화부터 받아 제목 1~215.epub (기존 파일 삭제)
+• 중간에 빠진 화가 있으면 함께 받아 제자리에 넣음
 • 새 화 없으면 '이미 최신' 알림만, 대기 시간 없이 다음으로
 • 범위 지정(12345:1-50)이나 --txt는 이어받기 없이 따로 저장
 
@@ -130,9 +131,12 @@ def run(chat, novel, flags):
             title = None
         existing, stems = find_existing(OUTPUT_DIR, novel, title)
     if existing:
-        top = max((int(s) for s in stems if s.isdigit()), default=0)
+        eps = {int(s) for s in stems if s.isdigit()}
+        top = max(eps, default=0)
+        gaps = top - min(eps, default=1) + 1 - len(eps)
         current["resume"] = top + 1
-        send(chat, f"🔄 {novel} 이어받기 — 기존 파일 있음\n{existing.name}\n{top + 1}화부터 받음")
+        send(chat, f"🔄 {novel} 이어받기 — 기존 파일 있음\n{existing.name}\n{top + 1}화부터 받음"
+                   + (f"\n🧩 중간에 빠진 {gaps}화도 채움" if gaps else ""))
     else:
         send(chat, f"⏬ {novel} 다운로드 시작")
     p = subprocess.Popen(
