@@ -56,7 +56,11 @@ class Novelpia:
     def login(self, email, password):
         # Login binds the (fresh) LOGINKEY cookie to the account.
         resp = self.post(f"{BASE}/proc/login", {"redirectrurl": "", "email": email, "wd": password})
-        return "감사합니다" in resp
+        if "감사합니다" not in resp:
+            return False
+        # The server may answer with a new LOGINKEY; only that one is logged in.
+        self.loginkey = self.session.cookies.get("LOGINKEY") or self.loginkey
+        return True
 
     def is_logged_in(self):
         # Logged-out pages render mem_no: '' in the inline Vue data.
